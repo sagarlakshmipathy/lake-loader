@@ -454,7 +454,6 @@ object ChangeDataGenerator {
           zipfianShape = config.zipfianShape,
           avroSchemaPath = config.avroSchemaPath)
 
-        spark.stop()
 
       case None =>
         // scopt already prints help

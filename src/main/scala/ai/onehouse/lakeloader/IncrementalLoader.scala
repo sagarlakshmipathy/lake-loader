@@ -88,12 +88,11 @@ class IncrementalLoader(
       case StorageFormat.Iceberg =>
         val icebergTableProps = buildIcebergTableProperties(opts, writeMode, asyncCompactionEnabled, compactionTargetFileSize)
         s"""
-           |CREATE TABLE IF NOT EXISTS $escapedTableName (
+           |CREATE TABLE $escapedTableName (
            |  ${schema.toDDL}
            |)
            |USING ICEBERG
            |${if (icebergTableProps.nonEmpty) s"TBLPROPERTIES (\n  $icebergTableProps\n)" else ""}
-           |LOCATION '$targetPath'
            |${if (nonPartitioned) "" else s"PARTITIONED BY ($partitionPathField)"}
            |""".stripMargin
 
@@ -120,11 +119,13 @@ class IncrementalLoader(
       compactionTargetFileSize: Long = 120 * 1024 * 1024): String = {
     val writeModeStr = writeMode.asString
 
-    // Build base write mode properties (deletion file type uses Iceberg defaults based on table spec version)
-    val writeModeProps = Map(
+    // Only set write mode properties for MOR — COW is the Iceberg default and Databricks UC
+    // (Delta+UniForm) blocks these properties entirely when set to copy-on-write.
+    val writeModeProps = if (writeMode == WriteMode.MergeOnRead) Map(
       "write.delete.mode" -> writeModeStr,
       "write.update.mode" -> writeModeStr,
       "write.merge.mode" -> writeModeStr)
+    else Map.empty[String, String]
 
     // Set target file size for ingestion when MOR and async compaction are enabled
     val fileSizeProps = if (writeMode == WriteMode.MergeOnRead && asyncCompactionEnabled) {
@@ -144,8 +145,6 @@ class IncrementalLoader(
                                 roundNo: Int): Unit = {
     format match {
       case StorageFormat.Iceberg =>
-        // Since Iceberg persists its catalog information w/in the manifest it's sufficient to just
-        // drop the table from SQL
         if (roundNo == 0) {
           executeSparkSql(spark, s"DROP TABLE IF EXISTS $escapedTableName PURGE")
         }
@@ -807,7 +806,6 @@ object IncrementalLoader {
           deltaOptimizeWrite = config.deltaOptimizeWrite,
           recordKeyField = config.recordKeyField,
           partitionPathField = config.partitionPathField)
-        spark.stop()
       case None =>
         // scopt already prints help
         sys.exit(1)
