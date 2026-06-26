@@ -15,11 +15,15 @@
 package org.apache.spark.sql
 
 import org.apache.spark.sql.catalyst.expressions.Literal
-import org.apache.spark.sql.catalyst.plans.logical.{GlobalLimit, LocalLimit, LogicalPlan, Repartition}
+import org.apache.spark.sql.catalyst.plans.logical.{LocalLimit, Repartition}
+import org.apache.spark.sql.classic.{Dataset => ClassicDataset}
 
 object CatalystUtil {
   def partitionLocalLimit(df: DataFrame, n: Int): DataFrame = {
-    val originalPlan = df.logicalPlan
+    // Spark 4.0 moved `logicalPlan`/`Dataset.ofRows` onto the concrete `classic.Dataset`
+    // implementation; the public `Dataset`/`DataFrame` API no longer exposes them.
+    val classicDf = df.asInstanceOf[ClassicDataset[Row]]
+    val originalPlan = classicDf.queryExecution.logical
     originalPlan match {
       // NOTE: `Dataset.limit` operator is being translated by Spark into:
       //
@@ -40,7 +44,7 @@ object CatalystUtil {
       case Repartition(numPartitions, _, _) =>
         val perPartitionLimit = math.ceil(n / numPartitions).toInt
         val partitionLocalLimitPlan = LocalLimit(Literal(perPartitionLimit), originalPlan)
-        Dataset.ofRows(df.sparkSession, partitionLocalLimitPlan)
+        ClassicDataset.ofRows(classicDf.sparkSession, partitionLocalLimitPlan)
 
       case _ => df.limit(n)
     }

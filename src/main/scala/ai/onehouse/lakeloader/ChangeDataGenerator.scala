@@ -91,6 +91,21 @@ class ChangeDataGenerator(val spark: SparkSession, val numRounds: Int = 10) exte
   }
 
   /**
+   * Append `numVariantColumns` JSON-string columns (named `variantField*`) derived from existing
+   * fields. These are persisted as plain strings — VariantType cannot be reliably round-tripped
+   * through the intermediate parquet (Spark 4.0.2's schema-metadata deserializer rejects `variant`).
+   * The IncrementalLoader converts these columns to real VARIANT via parse_json() at load time.
+   * No-op when numVariantColumns <= 0.
+   */
+  private def addVariantColumns(df: DataFrame, numVariantColumns: Int): DataFrame = {
+    (0 until numVariantColumns).foldLeft(df) { (acc, i) =>
+      acc.withColumn(
+        s"variantField$i",
+        expr("to_json(named_struct('k', key, 'round', `round`, 'ts', ts))"))
+    }
+  }
+
+  /**
    * Executes the spark DAG to generate the workload ahead of time, for the configured number of rounds.
    *
    * @param path                           path to place generated input local_workloads at
@@ -122,7 +137,8 @@ class ChangeDataGenerator(val spark: SparkSession, val numRounds: Int = 10) exte
       updatePatterns: UpdatePatterns = UpdatePatterns.Uniform,
       numPartitionsToUpdate: Int = -1,
       zipfianShape: Double = 2.93,
-      avroSchemaPath: Option[String] = None): Unit = {
+      avroSchemaPath: Option[String] = None,
+      numVariantColumns: Int = 0): Unit = {
     require(path.nonEmpty, "Path cannot be empty")
     require(
       totalPartitions != -1 || partitionDistributionMatrixOpt.isDefined,
@@ -227,7 +243,9 @@ class ChangeDataGenerator(val spark: SparkSession, val numRounds: Int = 10) exte
               keyType,
               schema))
 
-        val insertsDF = spark.createDataFrame(insertsRDD, schema)
+        // Variant columns are materialized only on inserts. Update rounds read the prior rounds'
+        // parquet (which already carries them), so the union below stays schema-consistent.
+        val insertsDF = addVariantColumns(spark.createDataFrame(insertsRDD, schema), numVariantColumns)
         val upsertDF =
           if (numUpdates == 0) insertsDF
           else
@@ -363,6 +381,8 @@ class ChangeDataGenerator(val spark: SparkSession, val numRounds: Int = 10) exte
         case "key" | "partition" => df
         case "round" => df.withColumn(field.name, lit(currentRound))
         case "ts" => df.withColumn(field.name, lit(newTs))
+        // Keep generator-produced JSON text intact so parse_json() succeeds at load time.
+        case n if n.startsWith("variantField") => df
         case _ =>
           field.dataType match {
             case StringType => df.withColumn(field.name, expr("uuid()"))
@@ -599,7 +619,8 @@ object ChangeDataGenerator {
           updatePatterns = config.updatePattern,
           numPartitionsToUpdate = config.numPartitionsToUpdate,
           zipfianShape = config.zipfianShape,
-          avroSchemaPath = config.avroSchemaPath)
+          avroSchemaPath = config.avroSchemaPath,
+          numVariantColumns = config.numVariantColumns)
 
         spark.stop()
 
