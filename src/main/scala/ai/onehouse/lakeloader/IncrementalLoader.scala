@@ -24,7 +24,8 @@ import org.apache.hadoop.fs.Path
 import org.apache.hudi.DataSourceWriteOptions
 import org.apache.hudi.config.HoodieWriteConfig
 
-import org.apache.spark.sql.types.StructType
+import org.apache.spark.sql.functions.expr
+import org.apache.spark.sql.types.{StringType, StructType}
 import org.apache.spark.sql.{DataFrame, SaveMode, SparkSession}
 import ai.onehouse.lakeloader.utils.SparkUtils.executeSparkSql
 import ai.onehouse.lakeloader.utils.StringUtils
@@ -46,6 +47,23 @@ class IncrementalLoader(
     extends Serializable {
 
   val metricsCollector: MetricsCollector = new MetricsCollector()
+
+  /**
+   * Convert generator-produced JSON string columns (named `variantField*`) into real Spark
+   * VariantType columns via parse_json(). The generator persists these as plain JSON strings
+   * because VariantType cannot be reliably round-tripped through the intermediate parquet on
+   * Spark 4.0.2; parsing them here yields a VARIANT column in the created table and the MERGE
+   * source. No-op when no such columns are present.
+   */
+  private def materializeVariantColumns(df: DataFrame): DataFrame = {
+    df.schema.fields.foldLeft(df) { (acc, f) =>
+      if (f.name.startsWith("variantField") && f.dataType == StringType) {
+        acc.withColumn(f.name, expr(s"parse_json(`${f.name}`)"))
+      } else {
+        acc
+      }
+    }
+  }
 
   private def tryCreateTable(schema: StructType,
                              outputPath: String,
@@ -93,7 +111,6 @@ class IncrementalLoader(
            |)
            |USING ICEBERG
            |${if (icebergTableProps.nonEmpty) s"TBLPROPERTIES (\n  $icebergTableProps\n)" else ""}
-           |LOCATION '$targetPath'
            |${if (nonPartitioned) "" else s"PARTITIONED BY ($partitionPathField)"}
            |""".stripMargin
 
@@ -303,9 +320,10 @@ class IncrementalLoader(
         }
 
       val rawDF =
-        spark.read
-          .format(ChangeDataGenerator.DEFAULT_DATA_GEN_FORMAT)
-          .load(s"$inputPath/$roundNo")
+        materializeVariantColumns(
+          spark.read
+            .format(ChangeDataGenerator.DEFAULT_DATA_GEN_FORMAT)
+            .load(s"$inputPath/$roundNo"))
 
       if (cacheInput) {
         rawDF.cache()

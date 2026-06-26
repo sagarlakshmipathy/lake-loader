@@ -99,6 +99,11 @@ object ChangeDataGeneratorParser {
           "partitions for that batch. Examples (with --total-partitions 365): " +
           "'0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1' applies the same skew to every round; " +
           "';0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1' makes round 0 uniform and rounds 1+ skewed.")
+
+      opt[Int]("number-variant-columns")
+        .action((x, c) => c.copy(numVariantColumns = x))
+        .text("Number of VARIANT-typed columns to add to the generated data via parse_json(). " +
+          "Requires Spark 4.0+. Default: 0 (none).")
     }
 
   private[lakeloader] def parsePartitionDistribution(raw: String): PartitionDistributionSpec = {
